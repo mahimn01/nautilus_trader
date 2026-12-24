@@ -1206,12 +1206,22 @@ def _snapshot_equity_series(
     values = []
     timestamps = []
     observed_currencies = set()
+    usable = [
+        snapshot for snapshot in snapshots if not getattr(snapshot, "unpriced_instruments", [])
+    ]
 
-    for snapshot in snapshots:
-        if getattr(snapshot, "unpriced_instruments", []):
-            continue
+    # One series must not mix the whole account value with the part held in the target currency
+    has_whole_value = all(
+        snapshot.base_currency_equity is not None or len(snapshot.total_equity) == 1
+        for snapshot in usable
+    )
 
-        resolved = _resolve_snapshot_equity(snapshot, target_currency)
+    for snapshot in usable:
+        resolved = _resolve_snapshot_equity(
+            snapshot,
+            target_currency,
+            use_base_equity=has_whole_value,
+        )
         if resolved is None:
             return None
 
@@ -1241,8 +1251,10 @@ def _snapshot_equity_series(
 def _resolve_snapshot_equity(
     snapshot: PortfolioSnapshot,
     target_currency: str | None,
+    *,
+    use_base_equity: bool = True,
 ) -> tuple[float, str] | None:
-    base_equity = snapshot.base_currency_equity
+    base_equity = snapshot.base_currency_equity if use_base_equity else None
     total_equity = snapshot.total_equity
 
     if target_currency is not None:
@@ -1254,7 +1266,8 @@ def _resolve_snapshot_equity(
             return None
         return matching[0].as_double(), target_currency
 
-    if len(total_equity) != 1:
+    # With a base currency, the headline leaves out equity in other currencies
+    if len(total_equity) != 1 and (base_equity is None or snapshot.base_currency is not None):
         return None
 
     if base_equity is not None:

@@ -1614,6 +1614,7 @@ def test_resolve_snapshot_equity_rejects_implicit_multi_currency_total() -> None
         Collect dummy snapshot tests.
         """
 
+        base_currency = Currency.from_str("USD")
         base_currency_equity = Money(100.0, Currency.from_str("USD"))
 
         total_equity: ClassVar[list[object]] = [
@@ -1622,6 +1623,68 @@ def test_resolve_snapshot_equity_rejects_implicit_multi_currency_total() -> None
         ]
 
     assert tearsheet._resolve_snapshot_equity(DummySnapshot(), None) is None
+
+
+@pytest.mark.parametrize("target_currency", [None, "USDT"])
+def test_resolve_snapshot_equity_uses_whole_account_without_base_currency(
+    target_currency: str | None,
+) -> None:
+    """
+    Use the resolved account value, not the cash left after buying an asset.
+    """
+    snapshot = SimpleNamespace(
+        base_currency=None,
+        base_currency_equity=Money(1_000.0, Currency.from_str("USDT")),
+        total_equity=[
+            Money(600.0, Currency.from_str("USDT")),
+            Money(0.01, Currency.from_str("BTC")),
+        ],
+    )
+
+    assert tearsheet._resolve_snapshot_equity(snapshot, target_currency) == (1_000.0, "USDT")
+
+
+@pytest.mark.parametrize(
+    ("last_base_equity", "expected"),
+    [
+        pytest.param(1_100.0, [1_000.0, 1_000.0, 1_100.0], id="resolved"),
+        pytest.param(None, [1_000.0, 600.0, 500.0], id="unresolved"),
+    ],
+)
+def test_snapshot_equity_series_does_not_mix_account_value_and_cash(
+    last_base_equity: float | None,
+    expected: list[float],
+) -> None:
+    """
+    Use one measure of equity for the whole series in a requested currency.
+    """
+    usdt = Currency.from_str("USDT")
+    btc = Money(0.01, Currency.from_str("BTC"))
+    snapshots = [
+        SimpleNamespace(
+            base_currency=None,
+            base_currency_equity=None if base_equity is None else Money(base_equity, usdt),
+            total_equity=total_equity,
+            ts_event=pd.Timestamp(f"2024-01-0{day} 12:00", tz="UTC").value,
+        )
+        for day, base_equity, total_equity in [
+            (1, None, [Money(1_000.0, usdt)]),
+            (2, 1_000.0, [Money(600.0, usdt), btc]),
+            (3, last_base_equity, [Money(500.0, usdt), btc]),
+        ]
+    ]
+
+    result = tearsheet._snapshot_equity_series(
+        snapshots=snapshots,
+        target_currency="USDT",
+        account_id="BINANCE-001",
+        one_day_ns=pd.Timedelta(days=1).value,
+    )
+
+    assert result is not None
+    equity, currencies = result
+    assert equity.tolist() == expected
+    assert currencies == {"USDT"}
 
 
 def test_calculate_account_returns_rejects_single_venue_mixed_currency() -> None:
